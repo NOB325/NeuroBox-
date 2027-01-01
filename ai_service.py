@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import logging
 import os
 import requests
 from dotenv import load_dotenv
@@ -31,7 +32,7 @@ def _sync_ask(prompt: str, mode: str) -> str:
         timeout=45
     )
     if resp.status_code != 200:
-        print(f"[ОШИБКА ЧАТА {resp.status_code}]: {resp.text}")
+        logging.error(f"[ОШИБКА ЧАТА {resp.status_code}]: {resp.text}")
         raise Exception(f"API Error {resp.status_code}")
     return resp.json()["choices"][0]["message"]["content"]
 
@@ -43,14 +44,15 @@ def _sync_image(prompt: str) -> bytes:
         f"{BASE_URL}/images/generations",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
         json={
-            "model": "openai/gpt-image-1-mini",
+            "model": "openai/gpt-image-2",
             "prompt": prompt,
-            "size": "1024x1024"
+            "size": "1024x1024",
+            "quality": "low"
         },
         timeout=90
     )
     if resp.status_code != 200:
-        print(f"[ОШИБКА КАРТИНКИ {resp.status_code}]: {resp.text}")
+        logging.error(f"[ОШИБКА КАРТИНКИ {resp.status_code}]: {resp.text}")
         raise Exception(f"Image Error {resp.status_code}")
 
     img_item = resp.json()["data"][0]
