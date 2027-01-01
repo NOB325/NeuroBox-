@@ -16,6 +16,7 @@ MODELS = {
 }
 
 IMAGE_COST = 40
+VOICE_COST = 5
 
 def _sync_ask(messages: list, mode: str) -> str:
     model_id = MODELS.get(mode, MODELS["fast"])["id"]
@@ -60,3 +61,19 @@ def _sync_image(prompt: str) -> bytes:
 
 async def generate_image(prompt: str) -> bytes:
     return await asyncio.to_thread(_sync_image, prompt)
+
+def _sync_transcribe(audio_bytes: bytes) -> str:
+    resp = requests.post(
+        f"{BASE_URL}/audio/transcriptions",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        files={"file": ("voice.ogg", audio_bytes, "audio/ogg")},
+        data={"model": "openai/whisper-1", "language": "ru"},
+        timeout=60
+    )
+    if resp.status_code != 200:
+        logging.error(f"[ОШИБКА ГОЛОСА {resp.status_code}]: {resp.text}")
+        raise Exception(f"Voice Error {resp.status_code}")
+    return resp.json()["text"]
+
+async def transcribe_voice(audio_bytes: bytes) -> str:
+    return await asyncio.to_thread(_sync_transcribe, audio_bytes)
