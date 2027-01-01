@@ -51,3 +51,8 @@ async def set_mode(user_id: int, mode: str):
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("UPDATE users SET mode = ? WHERE user_id = ?", (mode, user_id))
         await db.commit()
+
+async def get_stats():
+    async with aiosqlite.connect(DB_NAME) as db:
+        cursor = await db.execute("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM users")
+        return await cursor.fetchone()
