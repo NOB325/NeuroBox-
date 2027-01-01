@@ -6,11 +6,11 @@ from dotenv import load_dotenv
 load_dotenv()
 
 API_KEY = os.getenv("AI_API_KEY")
-BASE_URL = "https://proxyapi.ru"
+BASE_URL = "https://api.proxyapi.ru/v1"
 
 MODELS = {
-    "fast": {"id": "gpt-4o-mini", "cost": 2, "name": "⚡ Быстрый (GPT-4o mini)"},
-    "smart": {"id": "gpt-4o", "cost": 10, "name": "🧠 Умный (GPT-4o)"}
+    "fast": {"id": "openai/gpt-4o-mini", "cost": 2, "name": "⚡ Быстрый (GPT-4o mini)"},
+    "smart": {"id": "openai/gpt-4o", "cost": 10, "name": "🧠 Умный (GPT-4o)"}
 }
 
 IMAGE_COST = 25
@@ -41,7 +41,7 @@ def _sync_image(prompt: str) -> bytes:
     resp = requests.post(
         f"{BASE_URL}/images/generations",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={"model": "dall-e-3", "prompt": prompt, "n": 1, "size": "1024x1024"},
+        json={"model": "openai/dall-e-3", "prompt": prompt, "n": 1, "size": "1024x1024"},
         timeout=90
     )
     if resp.status_code != 200:
