@@ -11,11 +11,11 @@ API_KEY = os.getenv("AI_API_KEY")
 BASE_URL = "https://proxyapi.ru"
 
 MODELS = {
-    "fast": {"id": "openai/gpt-4o-mini", "cost": 2, "name": "⚡ Быстрый (GPT-4o mini)"},
-    "smart": {"id": "openai/gpt-4o", "cost": 10, "name": "🧠 Умный (GPT-4o)"}
+    "fast": {"id": "openai/gpt-4o-mini", "cost": 3, "name": "⚡ Быстрый (GPT-4o mini)"},
+    "smart": {"id": "openai/gpt-4o", "cost": 15, "name": "🧠 Умный (GPT-4o)"}
 }
 
-IMAGE_COST = 25
+IMAGE_COST = 40
 
 def _sync_ask(messages: list, mode: str) -> str:
     model_id = MODELS.get(mode, MODELS["fast"])["id"]
