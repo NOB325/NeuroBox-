@@ -9,7 +9,7 @@ from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMar
 from dotenv import load_dotenv
 
 import database as db
-from ai_service import ask_ai, generate_image, MODELS, IMAGE_COST
+from ai_service import ask_ai, generate_image, transcribe_voice, MODELS, IMAGE_COST, VOICE_COST
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -22,7 +22,6 @@ waiting_for_grant = set()
 chat_histories = defaultdict(list)
 MAX_HISTORY = 6
 
-# Переключатель тестового режима для админа (True = реальные рубли на ProxyAPI не тратятся)
 admin_dry_run = False
 
 def main_kb(user_id: int = 0):
@@ -56,10 +55,10 @@ async def cmd_start(message):
         f"Привет, <b>{safe_name}</b>! 👋 Добро пожаловать в <b>NeuroBox</b> — твой универсальный ИИ-комбайн.\n\n"
         "<b>Что я умею:</b>\n"
         "💬 <b>Умный чат с памятью</b> — пишу тексты, код, помогаю с учёбой и помню ход беседы.\n"
-        "🎨 <b>Генерация картинок</b> — создаю иллюстрации, арты и логотипы по твоему описанию.\n"
-        "🧠 <b>Два режима на выбор</b> — быстрый для повседневных задач и мощный для сложных проектов.\n\n"
+        "🎙️ <b>Голосовой ввод</b> — просто надиктуй вопрос голосовым, я пойму и отвечу.\n"
+        "🎨 <b>Генерация картинок</b> — создаю иллюстрации, арты и логотипы по твоему описанию.\n\n"
         "🎁 Твой стартовый бонус: <b>50 ⚡ Энергии</b>.\n"
-        "<i>Просто напиши любой вопрос в чат или выбери действие в меню ниже 👇</i>"
+        "<i>Напиши текст, запиши голосовое или выбери действие ниже 👇</i>"
     )
     await bot.send_message(message.chat.id, welcome_text, reply_markup=main_kb(user_id), parse_mode="HTML")
 
@@ -163,6 +162,7 @@ async def show_profile(message):
         f"🆔 ID: <code>{user['user_id']}</code>\n"
         f"⚡ Баланс: <b>{user['balance']} ⚡</b>\n"
         f"🤖 Режим текста: <b>{mode_info['name']}</b> ({mode_info['cost']} ⚡)\n"
+        f"🎙️ Голосовой ввод: <b>+{VOICE_COST} ⚡</b> за расшифровку\n"
         f"🎨 Генерация картинки: <b>{IMAGE_COST} ⚡</b>"
     )
     await bot.send_message(message.chat.id, text, parse_mode="HTML")
@@ -211,6 +211,65 @@ async def topup_menu(message):
 @bot.callback_query_handler(func=lambda call: call.data.startswith("buy_"))
 async def process_buy_stub(call):
     await bot.answer_callback_query(call.id, "🚧 Оплата через ЮKassa скоро будет подключена!", show_alert=True)
+
+@bot.message_handler(content_types=["voice"])
+async def handle_voice(message):
+    user_id = message.from_user.id
+    is_admin = (user_id == ADMIN_ID and ADMIN_ID != 0)
+    user = await db.get_user(user_id)
+    if not user:
+        await db.add_user(user_id, message.from_user.username)
+        user = await db.get_user(user_id)
+
+    mode = user["mode"]
+    total_cost = VOICE_COST + MODELS[mode]["cost"]
+
+    if not is_admin and user["balance"] < total_cost:
+        await bot.send_message(
+            message.chat.id,
+            f"❌ Для голосового запроса нужно <b>{total_cost} ⚡</b> ({VOICE_COST} ⚡ голос + {MODELS[mode]['cost']} ⚡ ответ), а у тебя <b>{user['balance']} ⚡</b>.",
+            parse_mode="HTML"
+        )
+        return
+
+    if is_admin and admin_dry_run:
+        await bot.send_message(
+            message.chat.id,
+            f"🧪 <b>[ТЕСТ-РЕЖИМ]</b> Голосовое сообщение принято (стоимость {total_cost} ⚡). Рубли на ProxyAPI не потрачены!",
+            parse_mode="HTML"
+        )
+        return
+
+    wait_msg = await bot.send_message(message.chat.id, "🎙️ <i>Слушаю голосовое и готовлю ответ...</i>", parse_mode="HTML")
+    try:
+        file_info = await bot.get_file(message.voice.file_id)
+        audio_bytes = await bot.download_file(file_info.file_path)
+
+        recognized_text = await transcribe_voice(audio_bytes)
+        if not recognized_text.strip():
+            await bot.edit_message_text("⚠️ Не удалось разобрать речь в голосовом.", chat_id=message.chat.id, message_id=wait_msg.message_id)
+            return
+
+        history = chat_histories[user_id]
+        history.append({"role": "user", "content": recognized_text})
+        if len(history) > MAX_HISTORY:
+            history[:] = history[-MAX_HISTORY:]
+
+        answer = await ask_ai(history, mode)
+        history.append({"role": "assistant", "content": answer})
+
+        if not is_admin:
+            await db.update_balance(user_id, -total_cost)
+
+        final_reply = f"🎙️ <i>Вы сказали: «{html.escape(recognized_text)}»</i>\n\n{html.escape(answer)}"
+        await bot.edit_message_text(final_reply, chat_id=message.chat.id, message_id=wait_msg.message_id, parse_mode="HTML")
+    except Exception as e:
+        logging.error(e)
+        await bot.edit_message_text(
+            "⚠️ Ошибка при обработке голосового сообщения. Энергия не списана.",
+            chat_id=message.chat.id,
+            message_id=wait_msg.message_id
+        )
 
 @bot.message_handler(func=lambda m: True, content_types=["text"])
 async def handle_text(message):
