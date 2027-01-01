@@ -1,6 +1,9 @@
+import os
 import aiosqlite
 
-DB_NAME = "bot.db"
+DATA_DIR = os.getenv("DATA_DIR", "/app/data")
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_NAME = os.path.join(DATA_DIR, "bot.db")
 
 async def init_db():
     async with aiosqlite.connect(DB_NAME) as db:
