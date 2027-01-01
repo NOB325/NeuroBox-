@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 API_KEY = os.getenv("AI_API_KEY")
-BASE_URL = "https://proxyapi.ru"
+BASE_URL = "https://" + "api.proxyapi.ru/v1"
 
 MODELS = {
     "fast": {"id": "openai/gpt-4o-mini", "cost": 3, "name": "⚡ Быстрый (GPT-4o mini)"},
@@ -21,9 +21,8 @@ VOICE_COST = 5
 def _sync_ask(messages: list, mode: str) -> str:
     model_id = MODELS.get(mode, MODELS["fast"])["id"]
     full_messages = [
-        {"role": "system", "content": "Ты полезный и дружелюбный ИИ-помощник в Telegram. Отвечай чётко, структурированно и по делу."}
+        {"role": "system", "content": "Ты полезный ИИ-помощник в Telegram. Отвечай чётко и по делу."}
     ] + messages
-
     resp = requests.post(
         f"{BASE_URL}/chat/completions",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
@@ -42,20 +41,14 @@ def _sync_image(prompt: str) -> bytes:
     resp = requests.post(
         f"{BASE_URL}/images/generations",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={
-            "model": "openai/gpt-image-2",
-            "prompt": prompt,
-            "size": "1024x1024",
-            "quality": "low"
-        },
+        json={"model": "openai/gpt-image-2", "prompt": prompt, "size": "1024x1024", "quality": "low"},
         timeout=90
     )
     if resp.status_code != 200:
         logging.error(f"[ОШИБКА КАРТИНКИ {resp.status_code}]: {resp.text}")
         raise Exception(f"Image Error {resp.status_code}")
-
     img_item = resp.json()["data"][0]
-    if "b64_json" in img_item and img_item["b64_json"]:
+    if img_item.get("b64_json"):
         return base64.b64decode(img_item["b64_json"])
     return requests.get(img_item["url"], timeout=60).content
 
