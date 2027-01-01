@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 import requests
 from dotenv import load_dotenv
@@ -41,14 +42,21 @@ def _sync_image(prompt: str) -> bytes:
     resp = requests.post(
         f"{BASE_URL}/images/generations",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={"model": "openai/dall-e-3", "prompt": prompt, "n": 1, "size": "1024x1024"},
+        json={
+            "model": "openai/gpt-image-1-mini",
+            "prompt": prompt,
+            "size": "1024x1024"
+        },
         timeout=90
     )
     if resp.status_code != 200:
         print(f"[ОШИБКА КАРТИНКИ {resp.status_code}]: {resp.text}")
         raise Exception(f"Image Error {resp.status_code}")
-    img_url = resp.json()["data"][0]["url"]
-    return requests.get(img_url, timeout=60).content
+
+    img_item = resp.json()["data"][0]
+    if "b64_json" in img_item and img_item["b64_json"]:
+        return base64.b64decode(img_item["b64_json"])
+    return requests.get(img_item["url"], timeout=60).content
 
 async def generate_image(prompt: str) -> bytes:
     return await asyncio.to_thread(_sync_image, prompt)
