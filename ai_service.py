@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 API_KEY = os.getenv("AI_API_KEY")
-BASE_URL = "https://api.proxyapi.ru/v1"
+BASE_URL = "https://proxyapi.ru"
 
 MODELS = {
     "fast": {"id": "openai/gpt-4o-mini", "cost": 2, "name": "⚡ Быстрый (GPT-4o mini)"},
@@ -17,18 +17,16 @@ MODELS = {
 
 IMAGE_COST = 25
 
-def _sync_ask(prompt: str, mode: str) -> str:
+def _sync_ask(messages: list, mode: str) -> str:
     model_id = MODELS.get(mode, MODELS["fast"])["id"]
+    full_messages = [
+        {"role": "system", "content": "Ты полезный и дружелюбный ИИ-помощник в Telegram. Отвечай чётко, структурированно и по делу."}
+    ] + messages
+
     resp = requests.post(
         f"{BASE_URL}/chat/completions",
         headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={
-            "model": model_id,
-            "messages": [
-                {"role": "system", "content": "Ты полезный и дружелюбный ИИ-помощник в Telegram. Отвечай чётко и по делу."},
-                {"role": "user", "content": prompt}
-            ]
-        },
+        json={"model": model_id, "messages": full_messages},
         timeout=45
     )
     if resp.status_code != 200:
@@ -36,8 +34,8 @@ def _sync_ask(prompt: str, mode: str) -> str:
         raise Exception(f"API Error {resp.status_code}")
     return resp.json()["choices"][0]["message"]["content"]
 
-async def ask_ai(prompt: str, mode: str = "fast") -> str:
-    return await asyncio.to_thread(_sync_ask, prompt, mode)
+async def ask_ai(messages: list, mode: str = "fast") -> str:
+    return await asyncio.to_thread(_sync_ask, messages, mode)
 
 def _sync_image(prompt: str) -> bytes:
     resp = requests.post(
