@@ -11,10 +11,10 @@ API_KEY = os.getenv("AI_API_KEY")
 BASE_URL = "https://" + "api.proxyapi.ru/v1"
 
 MODELS = {
-    "fast": {"id": "openai/gpt-4o-mini", "cost": 3, "name": "⚡ GPT-4o mini (Быстрый)"},
-    "deepseek": {"id": "deepseek/deepseek-chat", "cost": 4, "name": "🐋 DeepSeek V3 (Логика/Код)"},
-    "claude": {"id": "anthropic/claude-3-5-sonnet", "cost": 15, "name": "🎭 Claude 3.5 Sonnet (Тексты)"},
-    "smart": {"id": "openai/gpt-4o", "cost": 15, "name": "🧠 GPT-4o (Максимум)"}
+    "deepseek": {"id": "deepseek/deepseek-chat", "cost": 3, "name": "🐋 DeepSeek V3 (Логика/Код)"},
+    "fast": {"id": "openai/gpt-4o-mini", "cost": 6, "name": "⚡ GPT-4o mini (Быстрый)"},
+    "claude": {"id": "anthropic/claude-3-5-sonnet", "cost": 35, "name": "🎭 Claude 3.5 Sonnet (Тексты)"},
+    "smart": {"id": "openai/gpt-4o", "cost": 35, "name": "🧠 GPT-4o (Максимум)"}
 }
 
 ROLES = {
@@ -23,13 +23,13 @@ ROLES = {
     "tutor": {"name": "🎓 Репетитор и кодер", "prompt": "Ты опытный преподаватель и программист. Объясняй сложные темы простым языком, решай задачи пошагово и пиши чистый рабочий код."}
 }
 
-IMAGE_COST = 40
-VOICE_COST = 5
-TTS_COST = 10
-VISION_COST = 15
+IMAGE_COST = 55
+VOICE_COST = 8
+TTS_COST = 15
+VISION_COST = 25
 
 def _sync_ask(messages: list, mode: str, role_key: str = "helper") -> str:
-    model_id = MODELS.get(mode, MODELS["fast"])["id"]
+    model_id = MODELS.get(mode, MODELS["deepseek"])["id"]
     sys_prompt = ROLES.get(role_key, ROLES["helper"])["prompt"]
     full_messages = [{"role": "system", "content": sys_prompt}] + messages
     resp = requests.post(
@@ -43,7 +43,7 @@ def _sync_ask(messages: list, mode: str, role_key: str = "helper") -> str:
         raise Exception(f"API Error {resp.status_code}")
     return resp.json()["choices"][0]["message"]["content"]
 
-async def ask_ai(messages: list, mode: str = "fast", role_key: str = "helper") -> str:
+async def ask_ai(messages: list, mode: str = "deepseek", role_key: str = "helper") -> str:
     return await asyncio.to_thread(_sync_ask, messages, mode, role_key)
 
 def _sync_vision(image_bytes: bytes, caption: str) -> str:
