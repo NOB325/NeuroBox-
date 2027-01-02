@@ -61,12 +61,7 @@ async def cmd_start(message):
 
     args = message.text.split()
     ref_id = int(args[1]) if len(args) > 1 and args[1].isdigit() else None
-
-    if await db.add_user(uid, message.from_user.username, ref_id) and ref_id and ref_id != uid:
-        try:
-            await bot.send_message(ref_id, "🎉 По твоей ссылке зарегистрировался друг! Начислено <b>+30 ⚡</b>", parse_mode="HTML")
-        except Exception:
-            pass
+    await db.add_user(uid, message.from_user.username, ref_id)
 
     name = html.escape(message.from_user.first_name or "друг")
     text = (
@@ -308,7 +303,12 @@ async def referral_info(message):
     reset_states(message.from_user.id)
     b = await bot.get_me()
     ref_link = "https://" + f"t.me/{b.username}?start={message.from_user.id}"
-    await bot.send_message(message.chat.id, f"👥 <b>Партнёрка (+30 ⚡ за друга)</b>\n\nТвоя ссылка:\n<code>{ref_link}</code>", parse_mode="HTML")
+    text = (
+        "👥 <b>Партнёрская программа</b>\n\n"
+        "Приглашай друзей и получай <b>+15 ⚡</b> после того, как друг задаст боту свой первый вопрос (до 5 начислений в сутки)!\n\n"
+        f"Твоя ссылка:\n<code>{ref_link}</code>"
+    )
+    await bot.send_message(message.chat.id, text, parse_mode="HTML")
 
 @bot.message_handler(func=lambda m: m.text == "💎 Пополнить энергию")
 async def topup_menu(message):
@@ -394,6 +394,12 @@ async def handle_photo(message):
         ans = await analyze_image(img_bytes, message.caption or "")
         if not is_admin:
             await db.update_balance(uid, -VISION_COST)
+            ref_id = await db.check_and_reward_referral(uid)
+            if ref_id:
+                try:
+                    await bot.send_message(ref_id, "🎉 Твой приглашённый друг задал первый вопрос! Начислено <b>+15 ⚡</b>.", parse_mode="HTML")
+                except Exception:
+                    pass
         await bot.edit_message_text(ans, chat_id=message.chat.id, message_id=wait_msg.message_id)
     except Exception as e:
         logging.error(e)
@@ -439,13 +445,18 @@ async def handle_voice(message):
         hist.append({"role": "assistant", "content": ans})
         if not is_admin:
             await db.update_balance(uid, -total_cost)
+            ref_id = await db.check_and_reward_referral(uid)
+            if ref_id:
+                try:
+                    await bot.send_message(ref_id, "🎉 Твой приглашённый друг задал первый вопрос! Начислено <b>+15 ⚡</b>.", parse_mode="HTML")
+                except Exception:
+                    pass
         await bot.edit_message_text(f"🎙️ <i>«{html.escape(rec_text)}»</i>\n\n{html.escape(ans)}", chat_id=message.chat.id, message_id=wait_msg.message_id, parse_mode="HTML")
     except Exception as e:
         logging.error(e)
         await bot.edit_message_text("⚠️ Ошибка обработки голоса. Энергия не списана.", chat_id=message.chat.id, message_id=wait_msg.message_id)
     finally:
         active_users.discard(uid)
-
 @bot.message_handler(func=lambda m: True, content_types=["text"])
 async def handle_text(message):
     uid = message.from_user.id
@@ -562,6 +573,12 @@ async def handle_text(message):
         hist.append({"role": "assistant", "content": ans})
         if not is_admin:
             await db.update_balance(uid, -cost)
+            ref_id = await db.check_and_reward_referral(uid)
+            if ref_id:
+                try:
+                    await bot.send_message(ref_id, "🎉 Твой приглашённый друг задал первый вопрос! Начислено <b>+15 ⚡</b>.", parse_mode="HTML")
+                except Exception:
+                    pass
         await bot.edit_message_text(ans, chat_id=message.chat.id, message_id=wait_msg.message_id)
     except Exception as e:
         logging.error(e)
