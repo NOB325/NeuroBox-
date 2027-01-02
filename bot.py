@@ -17,7 +17,7 @@ from ai_service import (
     MODELS, ROLES, IMAGE_COST, VOICE_COST, TTS_COST, VISION_COST
 )
 from payment_service import (
-    PACKAGES, is_ton_configured, create_ton_link, check_ton_payment
+    PACKAGES, is_ton_configured, calculate_ton_amount, create_ton_link, check_ton_payment
 )
 
 load_dotenv()
@@ -318,11 +318,11 @@ async def topup_menu(message):
     reset_states(message.from_user.id)
     kb = InlineKeyboardMarkup()
     for key, pkg in PACKAGES.items():
-        kb.add(InlineKeyboardButton(f"{pkg['title']} — {pkg['stars']} ⭐️ / {pkg['ton']} TON", callback_data=f"pkg_{key}"))
+        kb.add(InlineKeyboardButton(f"{pkg['title']} — {pkg['stars']} ⭐️ / ~{pkg['rub']} ₽ в TON", callback_data=f"pkg_{key}"))
     text = (
         "💎 <b>Пополнение энергии</b>\n\n"
         "<blockquote>⚠️ <i>Оплата в рублях (банковскими картами РФ и по СБП) временно недоступна.</i></blockquote>\n\n"
-        "Доступна мгновенная оплата через <b>⭐️ Telegram Stars</b> или криптовалютой <b>💎 TON</b>. Выбери пакет:\n\n"
+        "Доступна мгновенная оплата через <b>⭐️ Telegram Stars</b> или криптовалютой <b>💎 TON</b> (по актуальному курсу). Выбери пакет:\n\n"
         f"<i>Оплачивая, вы принимаете условия <a href='{OFFER_URL}'>Публичной оферты</a>.</i>"
     )
     await bot.send_message(message.chat.id, text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
@@ -336,7 +336,7 @@ async def choose_payment_method(call):
         return
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"⭐️ Оплатить {pkg['stars']} Stars (Мгновенно)", callback_data=f"stars_{pkg_key}"))
-    kb.add(InlineKeyboardButton(f"💎 Оплатить {pkg['ton']} TON (Tonkeeper / Wallet)", callback_data=f"ton_{pkg_key}"))
+    kb.add(InlineKeyboardButton(f"💎 Оплатить в TON (~{pkg['rub']} ₽ по курсу)", callback_data=f"ton_{pkg_key}"))
     await bot.edit_message_text(
         f"📦 Выбран: <b>{pkg['title']}</b>\n\n"
         "<i>⚠️ Оплата в рублях временно не работает — выбери Stars или TON:</i>",
@@ -393,16 +393,18 @@ async def create_ton_invoice(call):
     if not is_ton_configured():
         await bot.answer_callback_query(call.id, "⚠️ Кошелёк TON ещё не настроен администратором.", show_alert=True)
         return
-    comment, pay_url = create_ton_link(pkg["ton"], call.from_user.id)
-    await db.create_payment_record(comment, call.from_user.id, int(pkg["ton"] * 100), pkg["energy"])
+
+    ton_sum = await calculate_ton_amount(pkg["rub"])
+    comment, pay_url = create_ton_link(ton_sum, call.from_user.id)
+    await db.create_payment_record(comment, call.from_user.id, int(round(ton_sum * 100)), pkg["energy"])
 
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"💎 Перевести {pkg['ton']} TON", url=pay_url))
-    kb.add(InlineKeyboardButton("🔄 Проверить перевод TON", callback_data=f"chkton_{pkg_key}_{comment}"))
+    kb.add(InlineKeyboardButton(f"💎 Перевести {ton_sum} TON", url=pay_url))
+    kb.add(InlineKeyboardButton("🔄 Проверить перевод TON", callback_data=f"chkton_{int(round(ton_sum * 100))}_{comment}"))
     await bot.edit_message_text(
-        f"💎 <b>Оплата в сети TON</b>\n\n"
+        f"💎 <b>Оплата в сети TON (по текущему курсу)</b>\n\n"
         f"📦 Пакет: <b>{pkg['title']}</b>\n"
-        f"💰 Сумма: <b>{pkg['ton']} TON</b>\n"
+        f"💰 К переводу: <b>{ton_sum} TON</b>\n"
         f"💬 Комментарий: <code>{comment}</code>\n\n"
         "1. Нажми кнопку <b>«Перевести TON»</b> (сумма и комментарий подставятся сами).\n"
         "2. После отправки подожди 10–15 секунд и нажми <b>«Проверить перевод TON»</b>!",
@@ -415,11 +417,9 @@ async def create_ton_invoice(call):
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("chkton_"))
 async def verify_ton_invoice(call):
-    _, pkg_key, comment = call.data.split("_", 2)
-    pkg = PACKAGES.get(pkg_key)
-    if not pkg:
-        return
-    paid = await check_ton_payment(comment, pkg["ton"])
+    _, ton_cents, comment = call.data.split("_", 2)
+    expected_ton = int(ton_cents) / 100.0
+    paid = await check_ton_payment(comment, expected_ton)
     if paid:
         confirmed = await db.confirm_payment_record(comment)
         if confirmed:
