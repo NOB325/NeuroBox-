@@ -3,55 +3,44 @@ import logging
 import os
 import uuid
 import requests
-from requests.auth import HTTPBasicAuth
 
-SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "").strip()
-SECRET_KEY = os.getenv("YOOKASSA_SECRET_KEY", "").strip()
-BOT_USERNAME = os.getenv("BOT_USERNAME", "NeuroBox_Ai_bot").strip().lstrip("@")
+TON_WALLET = os.getenv("TON_WALLET", "").strip()
 
 PACKAGES = {
-    "start": {"title": "Пакет Старт (1 000 ⚡)", "rub": 149, "energy": 1000},
-    "opt": {"title": "Пакет Оптимум (3 000 ⚡)", "rub": 349, "energy": 3000},
-    "pro": {"title": "Пакет Профи (8 000 ⚡)", "rub": 799, "energy": 8000}
+    "start": {"title": "Пакет Старт (800 ⚡)", "energy": 800, "stars": 90, "ton": 0.35},
+    "opt": {"title": "Пакет Оптимум (3 000 ⚡)", "energy": 3000, "stars": 220, "ton": 0.85},
+    "pro": {"title": "Пакет Профи (8 000 ⚡)", "energy": 8000, "stars": 500, "ton": 1.9}
 }
 
-def is_yookassa_configured() -> bool:
-    return bool(SHOP_ID and SECRET_KEY)
+def is_ton_configured() -> bool:
+    return bool(TON_WALLET)
 
-def _sync_create_payment(amount_rub: int, description: str, user_id: int) -> tuple[str, str]:
-    idempotence_key = str(uuid.uuid4())
-    url = "https://" + "api.yookassa.ru/v3/payments"
-    payload = {
-        "amount": {"value": f"{amount_rub}.00", "currency": "RUB"},
-        "confirmation": {
-            "type": "redirect",
-            "return_url": "https://" + f"t.me/{BOT_USERNAME}"
-        },
-        "capture": True,
-        "description": f"{description} (ID: {user_id})"
-    }
-    resp = requests.post(
-        url,
-        auth=HTTPBasicAuth(SHOP_ID, SECRET_KEY),
-        headers={"Idempotence-Key": idempotence_key, "Content-Type": "application/json"},
-        json=payload,
-        timeout=30
-    )
-    if resp.status_code not in (200, 201):
-        logging.error(f"[ОШИБКА ЮKASSA {resp.status_code}]: {resp.text}")
-        raise Exception(f"YooKassa Error {resp.status_code}")
-    data = resp.json()
-    return data["id"], data["confirmation"]["confirmation_url"]
+def create_ton_link(ton_amount: float, user_id: int) -> tuple[str, str]:
+    comment = f"nb_{user_id}_{uuid.uuid4().hex[:8]}"
+    nanotons = int(round(ton_amount * 1_000_000_000))
+    pay_url = "https://" + f"https://tonkeeper.com{TON_WALLET}?amount={nanotons}&text={comment}"
+    return comment, pay_url
 
-async def create_yookassa_payment(amount_rub: int, description: str, user_id: int) -> tuple[str, str]:
-    return await asyncio.to_thread(_sync_create_payment, amount_rub, description, user_id)
+def _sync_check_ton(comment: str, expected_ton: float) -> bool:
+    if not TON_WALLET:
+        return False
+    expected_nano = int(round(expected_ton * 1_000_000_000))
+    url = "https://" + f"https://toncenter.com{TON_WALLET}&limit=25"
+    try:
+        resp = requests.get(url, timeout=20)
+        if resp.status_code != 200:
+            logging.error(f"[ОШИБКА TON API {resp.status_code}]: {resp.text}")
+            return False
+        txs = resp.json().get("result", [])
+        for tx in txs:
+            in_msg = tx.get("in_msg") or {}
+            msg_text = (in_msg.get("message") or "").strip()
+            val = int(in_msg.get("value") or 0)
+            if msg_text == comment and val >= int(expected_nano * 0.99):
+                return True
+    except Exception as e:
+        logging.error(f"[ОШИБКА ПРОВЕРКИ TON]: {e}")
+    return False
 
-def _sync_check_payment(payment_id: str) -> str:
-    url = "https://" + f"api.yookassa.ru/v3/payments/{payment_id}"
-    resp = requests.get(url, auth=HTTPBasicAuth(SHOP_ID, SECRET_KEY), timeout=30)
-    if resp.status_code != 200:
-        return "error"
-    return resp.json().get("status", "pending")
-
-async def check_yookassa_payment(payment_id: str) -> str:
-    return await asyncio.to_thread(_sync_check_payment, payment_id)
+async def check_ton_payment(comment: str, expected_ton: float) -> bool:
+    return await asyncio.to_thread(_sync_check_ton, comment, expected_ton)
