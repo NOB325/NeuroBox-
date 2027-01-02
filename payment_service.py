@@ -17,11 +17,8 @@ def is_ton_configured() -> bool:
 
 def _sync_get_ton_rub_rate() -> float:
     try:
-        r = requests.get(
-            "https://coingecko.com",
-            params={"ids": "the-open-network", "vs_currencies": "rub"},
-            timeout=10
-        )
+        u1 = "/".join(["https:/", "https://coingecko.com", "api", "v3", "simple", "price"])
+        r = requests.get(u1, params={"ids": "the-open-network", "vs_currencies": "rub"}, timeout=10)
         if r.status_code == 200:
             rate = float(r.json()["the-open-network"]["rub"])
             if rate > 1:
@@ -30,11 +27,8 @@ def _sync_get_ton_rub_rate() -> float:
         pass
 
     try:
-        r = requests.get(
-            "https://tonapi.io",
-            params={"tokens": "ton", "currencies": "rub"},
-            timeout=10
-        )
+        u2 = "/".join(["https:/", "tonapi.io", "v2", "rates"])
+        r = requests.get(u2, params={"tokens": "ton", "currencies": "rub"}, timeout=10)
         if r.status_code == 200:
             rate = float(r.json()["rates"]["TON"]["prices"]["RUB"])
             if rate > 1:
@@ -52,14 +46,15 @@ async def calculate_ton_amount(rub_amount: int) -> float:
 def create_ton_link(ton_amount: float, user_id: int) -> tuple[str, str]:
     comment = f"nb_{user_id}_{uuid.uuid4().hex[:8]}"
     nanotons = int(round(ton_amount * 1_000_000_000))
-    pay_url = f"https://tonkeeper.com{TON_WALLET}?amount={nanotons}&text={comment}"
+    base = "/".join(["https:/", "https://tonkeeper.com", "transfer", TON_WALLET])
+    pay_url = f"{base}?amount={nanotons}&text={comment}"
     return comment, pay_url
 
 def _sync_check_ton(comment: str, expected_ton: float) -> bool:
     if not TON_WALLET:
         return False
     expected_nano = int(round(expected_ton * 1_000_000_000))
-    url = "https://toncenter.com"
+    url = "/".join(["https:/", "toncenter.com", "api", "v2", "getTransactions"])
     try:
         resp = requests.get(url, params={"address": TON_WALLET, "limit": 25}, timeout=20)
         if resp.status_code != 200:
