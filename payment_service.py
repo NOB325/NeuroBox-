@@ -16,7 +16,8 @@ def is_ton_configured() -> bool:
     return bool(TON_WALLET)
 
 def _build_url(host: str, path: str) -> str:
-    return "https:" + "//" + host + "/" + path.lstrip("/")
+    clean_host = host.replace("https://", "").replace("http://", "").strip("/")
+    return "https:" + "//" + clean_host + "/" + path.lstrip("/")
 
 def _sync_get_ton_rub_rate() -> float:
     try:
