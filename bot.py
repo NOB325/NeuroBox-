@@ -13,17 +13,24 @@ from ai_service import (
     ask_ai, generate_image, transcribe_voice, analyze_image, text_to_speech,
     MODELS, ROLES, IMAGE_COST, VOICE_COST, TTS_COST, VISION_COST
 )
+from payment_service import (
+    PACKAGES, is_yookassa_configured, create_yookassa_payment, check_yookassa_payment
+)
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
 
 bot = AsyncTeleBot(os.getenv("BOT_TOKEN"))
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+OFFER_URL = os.getenv("OFFER_URL", "https://telegra.ph").strip()
+PRIVACY_URL = os.getenv("PRIVACY_URL", "https://telegra.ph").strip()
 
 waiting_for_image = set()
 waiting_for_tts = set()
 waiting_for_grant = set()
-active_users = set()  # Защита от спама / двойного списания
+waiting_for_review = set()
+waiting_for_complaint = set()
+active_users = set()
 user_roles = defaultdict(lambda: "helper")
 chat_histories = defaultdict(list)
 MAX_HISTORY = 6
@@ -35,6 +42,7 @@ def main_kb(user_id: int = 0):
     kb.row(KeyboardButton("⚙️ Нейросети"), KeyboardButton("🎭 Роль ИИ"))
     kb.row(KeyboardButton("🧹 Сброс диалога"), KeyboardButton("👤 Мой профиль"))
     kb.row(KeyboardButton("💎 Пополнить энергию"), KeyboardButton("👥 Пригласить друга"))
+    kb.row(KeyboardButton("⭐ Отзывы и жалобы"), KeyboardButton("📄 Оферта и документы"))
     if user_id == ADMIN_ID and ADMIN_ID != 0:
         kb.row(KeyboardButton("👑 Админ-панель"))
     return kb
@@ -43,7 +51,8 @@ def reset_states(uid: int):
     waiting_for_image.discard(uid)
     waiting_for_tts.discard(uid)
     waiting_for_grant.discard(uid)
-
+    waiting_for_review.discard(uid)
+    waiting_for_complaint.discard(uid)
 @bot.message_handler(commands=["start"])
 async def cmd_start(message):
     uid = message.from_user.id
@@ -68,21 +77,119 @@ async def cmd_start(message):
         "↳ Нарисую <b>картину</b> по твоему описанию\n"
         "↳ Озвучу любой твой текст живым голосом\n"
         "↳ Побуду личным психологом или наставником\n\n"
-        "<blockquote>🎁 Тебе начислено <b>50 ⚡ Энергии</b> для старта. Выбирай нейросеть или просто пиши вопрос прямо в чат!</blockquote>"
+        "<blockquote>🎁 Тебе начислено <b>25 ⚡ Энергии</b> для старта. Выбирай нейросеть или просто пиши вопрос прямо в чат!</blockquote>"
     )
     await bot.send_message(message.chat.id, text, reply_markup=main_kb(uid), parse_mode="HTML")
+
+@bot.message_handler(func=lambda m: m.text == "⭐ Отзывы и жалобы")
+async def feedback_menu(message):
+    reset_states(message.from_user.id)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("📖 Читать отзывы пользователей", callback_data="fb_read"))
+    kb.add(InlineKeyboardButton("✍️ Оставить отзыв (+15 ⚡ бонус)", callback_data="fb_write"))
+    kb.add(InlineKeyboardButton("⚠️ Написать жалобу / Поддержка", callback_data="fb_complaint"))
+    await bot.send_message(
+        message.chat.id,
+        "⭐ <b>Отзывы и поддержка NeuroBox</b>\n\nЗдесь можно почитать реальные впечатления других пользователей, поделиться своим мнением или обратиться в поддержку:",
+        reply_markup=kb,
+        parse_mode="HTML"
+    )
+
+@bot.callback_query_handler(func=lambda c: c.data == "fb_read")
+async def fb_read_reviews(call):
+    reviews = await db.get_approved_reviews(10)
+    if not reviews:
+        await bot.answer_callback_query(call.id, "Пока нет опубликованных отзывов — стань первым и получи +15 ⚡!", show_alert=True)
+        return
+    lines = ["📖 <b>Последние отзывы пользователей:</b>\n"]
+    for r in reviews:
+        author = html.escape(r["author_name"] or "Пользователь")
+        r_text = html.escape(r["text"])
+        lines.append(f"👤 <b>{author}:</b>\n<blockquote>«{r_text}»</blockquote>")
+    await bot.send_message(call.message.chat.id, "\n".join(lines), parse_mode="HTML")
+    await bot.answer_callback_query(call.id)
+
+@bot.callback_query_handler(func=lambda c: c.data == "fb_write")
+async def fb_start_review(call):
+    uid = call.from_user.id
+    reset_states(uid)
+    waiting_for_review.add(uid)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("❌ Отмена", callback_data="cancel_action"))
+    await bot.send_message(
+        call.message.chat.id,
+        "✍️ <b>Напиши свой отзыв о боте</b> (от 10 до 500 символов).\nПосле проверки модератором он появится в общем списке, а тебе начислится <b>+15 ⚡</b>!",
+        reply_markup=kb,
+        parse_mode="HTML"
+    )
+    await bot.answer_callback_query(call.id)
+
+@bot.callback_query_handler(func=lambda c: c.data == "fb_complaint")
+async def fb_start_complaint(call):
+    uid = call.from_user.id
+    reset_states(uid)
+    waiting_for_complaint.add(uid)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("❌ Отмена", callback_data="cancel_action"))
+    await bot.send_message(
+        call.message.chat.id,
+        "⚠️ <b>Обращение в поддержку / Жалоба</b>\n\nОпиши проблему или свой вопрос одним сообщением — оно сразу попадёт администратору:",
+        reply_markup=kb,
+        parse_mode="HTML"
+    )
+    await bot.answer_callback_query(call.id)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("rev_ok_") and c.from_user.id == ADMIN_ID)
+async def admin_approve_rev(call):
+    rev_id = int(call.data.split("_")[2])
+    approved = await db.approve_review(rev_id)
+    if approved:
+        await bot.edit_message_text(
+            call.message.text + "\n\n✅ <b>ОПУБЛИКОВАНО (+15 ⚡ начислено автору)</b>",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            parse_mode="HTML"
+        )
+        try:
+            await bot.send_message(approved["user_id"], "🎉 Твой отзыв прошёл модерацию и опубликован! Начислено <b>+15 ⚡</b>.", parse_mode="HTML")
+        except Exception:
+            pass
+    else:
+        await bot.answer_callback_query(call.id, "Уже обработано.")
+
+@bot.callback_query_handler(func=lambda c: c.data == "rev_no" and c.from_user.id == ADMIN_ID)
+async def admin_reject_rev(call):
+    await bot.edit_message_text(
+        call.message.text + "\n\n❌ <b>ОТКЛОНЕНО</b>",
+        chat_id=call.message.chat.id,
+        message_id=call.message.message_id,
+        parse_mode="HTML"
+    )
+@bot.message_handler(func=lambda m: m.text == "📄 Оферта и документы")
+async def show_docs(message):
+    reset_states(message.from_user.id)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("📜 Публичная оферта", url=OFFER_URL))
+    kb.add(InlineKeyboardButton("🔒 Политика конфиденциальности", url=PRIVACY_URL))
+    text = (
+        "📄 <b>Юридическая информация и документы</b>\n\n"
+        "Оплачивая услуги в боте <b>NeuroBox</b>, вы соглашаетесь с условиями Публичной оферты и Политикой обработки персональных данных.\n\n"
+        "💳 Приём платежей осуществляется официально через сервис <b>ЮKassa</b> с выдачей чека."
+    )
+    await bot.send_message(message.chat.id, text, reply_markup=kb, parse_mode="HTML")
 
 @bot.message_handler(func=lambda m: m.text == "👑 Админ-панель" and m.from_user.id == ADMIN_ID)
 async def admin_panel(message):
     total_users, total_balance = await db.get_stats()
     st = "🟢 ВКЛ (0 ₽ API)" if admin_dry_run else "🔴 ВЫКЛ (реальный API)"
+    yk = "🟢 Подключена" if is_yookassa_configured() else "🟡 Ожидает ключи"
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"🧪 Тест-режим: {st}", callback_data="admin_toggle_dry"))
     kb.add(InlineKeyboardButton("⚡ Начислить себе +1 000 ⚡", callback_data="admin_self_1000"))
     kb.add(InlineKeyboardButton("🎁 Выдать энергию по ID", callback_data="admin_grant_user"))
     await bot.send_message(
         message.chat.id,
-        f"👑 <b>Админ-панель</b>\n\n👥 Юзеров: <b>{total_users}</b>\n🔋 Баланс: <b>{total_balance} ⚡</b>",
+        f"👑 <b>Админ-панель</b>\n\n👥 Юзеров: <b>{total_users}</b>\n🔋 Баланс: <b>{total_balance} ⚡</b>\n💳 ЮKassa: <b>{yk}</b>",
         reply_markup=kb,
         parse_mode="HTML"
     )
@@ -105,6 +212,7 @@ async def admin_ask_grant(call):
     waiting_for_grant.add(ADMIN_ID)
     await bot.send_message(call.message.chat.id, "Введи через пробел <b>ID</b> и <b>сумму</b> (например: <code>123456789 500</code>):", parse_mode="HTML")
     await bot.answer_callback_query(call.id)
+
 @bot.message_handler(func=lambda m: m.text == "🧹 Сброс диалога")
 async def clear_context(message):
     reset_states(message.from_user.id)
@@ -141,7 +249,6 @@ async def process_mode(call):
     await db.set_mode(call.from_user.id, mode)
     await bot.edit_message_text(f"✅ Выбрана модель: <b>{MODELS[mode]['name']}</b>", chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML")
     await bot.answer_callback_query(call.id)
-
 @bot.message_handler(func=lambda m: m.text == "🎨 Создать картинку")
 async def ask_image_prompt(message):
     uid = message.from_user.id
@@ -207,15 +314,63 @@ async def referral_info(message):
 async def topup_menu(message):
     reset_states(message.from_user.id)
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("Старт — 1 000 ⚡ (149 ₽)", callback_data="buy_start"))
-    kb.add(InlineKeyboardButton("Оптимум — 3 000 ⚡ (349 ₽)", callback_data="buy_opt"))
-    kb.add(InlineKeyboardButton("Профи — 8 000 ⚡ (799 ₽)", callback_data="buy_pro"))
-    await bot.send_message(message.chat.id, "Выбери пакет энергии:", reply_markup=kb)
+    for key, pkg in PACKAGES.items():
+        kb.add(InlineKeyboardButton(f"{pkg['title']} — {pkg['rub']} ₽", callback_data=f"buy_{key}"))
+    text = (
+        "💎 <b>Пополнение энергии</b>\n\n"
+        "Выбери подходящий пакет. Оплата по СБП или банковской картой (РФ) с выдачей официального чека.\n\n"
+        f"<i>Нажимая кнопку оплаты, вы принимаете условия <a href='{OFFER_URL}'>Публичной оферты</a>.</i>"
+    )
+    await bot.send_message(message.chat.id, text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("buy_"))
-async def process_buy_stub(call):
-    await bot.answer_callback_query(call.id, "🚧 Оплата через ЮKassa скоро будет подключена!", show_alert=True)
+async def process_buy(call):
+    pkg_key = call.data.split("_")[1]
+    pkg = PACKAGES.get(pkg_key)
+    if not pkg:
+        await bot.answer_callback_query(call.id, "Пакет не найден.")
+        return
+    if not is_yookassa_configured():
+        await bot.answer_callback_query(call.id, "⏳ Платёжный шлюз ЮKassa подключается (ожидаем активацию). Скоро оплата будет доступна!", show_alert=True)
+        return
+    await bot.answer_callback_query(call.id, "Создаю ссылку на оплату...")
+    try:
+        pay_id, pay_url = await create_yookassa_payment(pkg["rub"], pkg["title"], call.from_user.id)
+        await db.create_payment_record(pay_id, call.from_user.id, pkg["rub"], pkg["energy"])
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton(f"💳 Оплатить {pkg['rub']} ₽ (СБП / Карта)", url=pay_url))
+        kb.add(InlineKeyboardButton("🔄 Проверить оплату", callback_data=f"chkpay_{pay_id}"))
+        await bot.edit_message_text(
+            f"🧾 <b>Счёт сформирован</b>\n\n📦 Товар: <b>{pkg['title']}</b>\n💰 К оплате: <b>{pkg['rub']} ₽</b>\n\n"
+            "1. Нажми <b>«Оплатить»</b> и проведи платёж.\n2. Нажми <b>«Проверить оплату»</b> — энергия зачислится мгновенно!",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=kb,
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        logging.error(e)
+        await bot.send_message(call.message.chat.id, "⚠️ Не удалось создать платёж в ЮKassa. Попробуй позже.")
 
+@bot.callback_query_handler(func=lambda c: c.data.startswith("chkpay_"))
+async def process_check_payment(call):
+    pay_id = call.data.split("_", 1)[1]
+    status = await check_yookassa_payment(pay_id)
+    if status == "succeeded":
+        confirmed = await db.confirm_payment_record(pay_id)
+        if confirmed:
+            await bot.edit_message_text(
+                f"✅ <b>Оплата прошла успешно!</b>\n\nЗачислено <b>+{confirmed['energy']} ⚡</b>.",
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                parse_mode="HTML"
+            )
+        else:
+            await bot.answer_callback_query(call.id, "✅ Этот платёж уже был зачислен ранее!", show_alert=True)
+    elif status == "pending":
+        await bot.answer_callback_query(call.id, "⏳ Оплата ещё не поступила. Заверши платёж и нажми снова!", show_alert=True)
+    else:
+        await bot.answer_callback_query(call.id, "❌ Платёж отменён или истёк.", show_alert=True)
 @bot.message_handler(content_types=["photo"])
 async def handle_photo(message):
     uid = message.from_user.id
@@ -295,6 +450,29 @@ async def handle_voice(message):
 async def handle_text(message):
     uid = message.from_user.id
     is_admin = (uid == ADMIN_ID and ADMIN_ID != 0)
+
+    if uid in waiting_for_review:
+        waiting_for_review.discard(uid)
+        if len(message.text.strip()) < 10 or len(message.text) > 500:
+            await bot.send_message(message.chat.id, "⚠️ Отзыв должен быть от <b>10 до 500 символов</b>.", parse_mode="HTML")
+            return
+        author = message.from_user.first_name or "Пользователь"
+        rev_id = await db.add_review(uid, author, message.text.strip())
+        await bot.send_message(message.chat.id, "✅ Спасибо! Твой отзыв отправлен на модерацию. После публикации ты получишь <b>+15 ⚡</b>!", parse_mode="HTML")
+        if ADMIN_ID != 0:
+            kb = InlineKeyboardMarkup()
+            kb.add(InlineKeyboardButton("✅ Опубликовать (+15 ⚡)", callback_data=f"rev_ok_{rev_id}"), InlineKeyboardButton("❌ Отклонить", callback_data="rev_no"))
+            await bot.send_message(ADMIN_ID, f"⭐ <b>Новый отзыв от {html.escape(author)}</b> (ID: <code>{uid}</code>):\n\n{html.escape(message.text)}", reply_markup=kb, parse_mode="HTML")
+        return
+
+    if uid in waiting_for_complaint:
+        waiting_for_complaint.discard(uid)
+        await bot.send_message(message.chat.id, "✅ Ваше обращение передано администратору. Мы рассмотрим его в ближайшее время!")
+        if ADMIN_ID != 0:
+            uname = f"@{message.from_user.username}" if message.from_user.username else "нет юзернейма"
+            await bot.send_message(ADMIN_ID, f"⚠️ <b>Жалоба / Поддержка</b>\nОт: {html.escape(message.from_user.first_name or '')} ({uname}, ID: <code>{uid}</code>)\n\n{html.escape(message.text)}", parse_mode="HTML")
+        return
+
     if is_admin and uid in waiting_for_grant:
         waiting_for_grant.discard(uid)
         parts = message.text.split()
@@ -405,4 +583,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
