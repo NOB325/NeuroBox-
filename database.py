@@ -17,10 +17,9 @@ async def init_db():
                 ref_rewarded INTEGER DEFAULT 0,
                 daily_refs INTEGER DEFAULT 0,
                 last_ref_date TEXT DEFAULT '',
-                mode TEXT DEFAULT 'fast'
+                mode TEXT DEFAULT 'deepseek'
             )
         """)
-        # Мягкое добавление новых колонок, если база уже была создана ранее
         for col_sql in [
             "ALTER TABLE users ADD COLUMN ref_rewarded INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN daily_refs INTEGER DEFAULT 0",
@@ -58,7 +57,7 @@ async def add_user(user_id: int, username: str, referrer_id: int = None) -> bool
         if not exists:
             valid_ref = referrer_id if (referrer_id and referrer_id != user_id) else None
             await db.execute(
-                "INSERT INTO users (user_id, username, balance, referrer_id, ref_rewarded) VALUES (?, ?, 25, ?, 0)",
+                "INSERT INTO users (user_id, username, balance, referrer_id, ref_rewarded, mode) VALUES (?, ?, 25, ?, 0, 'deepseek')",
                 (user_id, username, valid_ref)
             )
             await db.commit()
@@ -66,7 +65,6 @@ async def add_user(user_id: int, username: str, referrer_id: int = None) -> bool
         return False
 
 async def check_and_reward_referral(user_id: int):
-    """Начисляет +15 ⚡ пригласившему после первого реального запроса друга (лимит 5 в день)."""
     async with aiosqlite.connect(DB_NAME) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT referrer_id, ref_rewarded FROM users WHERE user_id = ?", (user_id,))
