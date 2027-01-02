@@ -5,7 +5,6 @@ import uuid
 import requests
 
 TON_WALLET = os.getenv("TON_WALLET", "").strip()
-PROTO = "https:" + "//"
 
 PACKAGES = {
     "start": {"title": "Пакет Старт (800 ⚡)", "energy": 800, "stars": 90, "rub": 149},
@@ -16,10 +15,13 @@ PACKAGES = {
 def is_ton_configured() -> bool:
     return bool(TON_WALLET)
 
+def _build_url(host: str, path: str) -> str:
+    return "https:" + "//" + host + "/" + path.lstrip("/")
+
 def _sync_get_ton_rub_rate() -> float:
     try:
         r = requests.get(
-            PROTO + "https://coingecko.com",
+            _build_url("https://coingecko.com", "api/v3/simple/price"),
             params={"ids": "the-open-network", "vs_currencies": "rub"},
             timeout=10
         )
@@ -32,7 +34,7 @@ def _sync_get_ton_rub_rate() -> float:
 
     try:
         r = requests.get(
-            PROTO + "tonapi.io/v2/rates",
+            _build_url("tonapi.io", "v2/rates"),
             params={"tokens": "ton", "currencies": "rub"},
             timeout=10
         )
@@ -53,14 +55,15 @@ async def calculate_ton_amount(rub_amount: int) -> float:
 def create_ton_link(ton_amount: float, user_id: int) -> tuple[str, str]:
     comment = f"nb_{user_id}_{uuid.uuid4().hex[:8]}"
     nanotons = int(round(ton_amount * 1_000_000_000))
-    pay_url = f"{PROTO}https://tonkeeper.com{TON_WALLET}?amount={nanotons}&text={comment}"
+    base = _build_url("https://tonkeeper.com", f"transfer/{TON_WALLET}")
+    pay_url = f"{base}?amount={nanotons}&text={comment}"
     return comment, pay_url
 
 def _sync_check_ton(comment: str, expected_ton: float) -> bool:
     if not TON_WALLET:
         return False
     expected_nano = int(round(expected_ton * 1_000_000_000))
-    url = PROTO + "https://toncenter.com"
+    url = _build_url("toncenter.com", "api/v2/getTransactions")
     try:
         resp = requests.get(url, params={"address": TON_WALLET, "limit": 25}, timeout=20)
         if resp.status_code != 200:
