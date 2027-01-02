@@ -5,7 +5,10 @@ import logging
 import os
 from collections import defaultdict
 from telebot.async_telebot import AsyncTeleBot
-from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
+from telebot.types import (
+    ReplyKeyboardMarkup, KeyboardButton,
+    InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice
+)
 from dotenv import load_dotenv
 
 import database as db
@@ -14,7 +17,7 @@ from ai_service import (
     MODELS, ROLES, IMAGE_COST, VOICE_COST, TTS_COST, VISION_COST
 )
 from payment_service import (
-    PACKAGES, is_yookassa_configured, create_yookassa_payment, check_yookassa_payment
+    PACKAGES, is_ton_configured, create_ton_link, check_ton_payment
 )
 
 load_dotenv()
@@ -169,7 +172,7 @@ async def show_docs(message):
     text = (
         "📄 <b>Юридическая информация и документы</b>\n\n"
         "Оплачивая услуги в боте <b>NeuroBox</b>, вы соглашаетесь с условиями Публичной оферты и Политикой обработки персональных данных.\n\n"
-        "💳 Приём платежей осуществляется официально через сервис <b>ЮKassa</b> с выдачей чека."
+        "⭐️ Приём оплаты осуществляется через <b>Telegram Stars</b> и криптовалюту <b>TON</b>."
     )
     await bot.send_message(message.chat.id, text, reply_markup=kb, parse_mode="HTML")
 
@@ -177,14 +180,14 @@ async def show_docs(message):
 async def admin_panel(message):
     total_users, total_balance = await db.get_stats()
     st = "🟢 ВКЛ (0 ₽ API)" if admin_dry_run else "🔴 ВЫКЛ (реальный API)"
-    yk = "🟢 Подключена" if is_yookassa_configured() else "🟡 Ожидает ключи"
+    ton_st = "🟢 Подключён" if is_ton_configured() else "🟡 Не указан TON_WALLET"
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton(f"🧪 Тест-режим: {st}", callback_data="admin_toggle_dry"))
     kb.add(InlineKeyboardButton("⚡ Начислить себе +1 000 ⚡", callback_data="admin_self_1000"))
     kb.add(InlineKeyboardButton("🎁 Выдать энергию по ID", callback_data="admin_grant_user"))
     await bot.send_message(
         message.chat.id,
-        f"👑 <b>Админ-панель</b>\n\n👥 Юзеров: <b>{total_users}</b>\n🔋 Баланс: <b>{total_balance} ⚡</b>\n💳 ЮKassa: <b>{yk}</b>",
+        f"👑 <b>Админ-панель</b>\n\n👥 Юзеров: <b>{total_users}</b>\n🔋 Баланс: <b>{total_balance} ⚡</b>\n⭐️ Stars: <b>🟢 Активны</b>\n💎 TON: <b>{ton_st}</b>",
         reply_markup=kb,
         parse_mode="HTML"
     )
@@ -315,62 +318,121 @@ async def topup_menu(message):
     reset_states(message.from_user.id)
     kb = InlineKeyboardMarkup()
     for key, pkg in PACKAGES.items():
-        kb.add(InlineKeyboardButton(f"{pkg['title']} — {pkg['rub']} ₽", callback_data=f"buy_{key}"))
+        kb.add(InlineKeyboardButton(f"{pkg['title']} — {pkg['stars']} ⭐️ / {pkg['ton']} TON", callback_data=f"pkg_{key}"))
     text = (
         "💎 <b>Пополнение энергии</b>\n\n"
-        "Выбери подходящий пакет. Оплата по СБП или банковской картой (РФ) с выдачей официального чека.\n\n"
-        f"<i>Нажимая кнопку оплаты, вы принимаете условия <a href='{OFFER_URL}'>Публичной оферты</a>.</i>"
+        "<blockquote>⚠️ <i>Оплата в рублях (банковскими картами РФ и по СБП) временно недоступна.</i></blockquote>\n\n"
+        "Доступна мгновенная оплата через <b>⭐️ Telegram Stars</b> или криптовалютой <b>💎 TON</b>. Выбери пакет:\n\n"
+        f"<i>Оплачивая, вы принимаете условия <a href='{OFFER_URL}'>Публичной оферты</a>.</i>"
     )
     await bot.send_message(message.chat.id, text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("buy_"))
-async def process_buy(call):
+@bot.callback_query_handler(func=lambda c: c.data.startswith("pkg_"))
+async def choose_payment_method(call):
     pkg_key = call.data.split("_")[1]
     pkg = PACKAGES.get(pkg_key)
     if not pkg:
         await bot.answer_callback_query(call.id, "Пакет не найден.")
         return
-    if not is_yookassa_configured():
-        await bot.answer_callback_query(call.id, "⏳ Платёжный шлюз ЮKassa подключается (ожидаем активацию). Скоро оплата будет доступна!", show_alert=True)
-        return
-    await bot.answer_callback_query(call.id, "Создаю ссылку на оплату...")
-    try:
-        pay_id, pay_url = await create_yookassa_payment(pkg["rub"], pkg["title"], call.from_user.id)
-        await db.create_payment_record(pay_id, call.from_user.id, pkg["rub"], pkg["energy"])
-        kb = InlineKeyboardMarkup()
-        kb.add(InlineKeyboardButton(f"💳 Оплатить {pkg['rub']} ₽ (СБП / Карта)", url=pay_url))
-        kb.add(InlineKeyboardButton("🔄 Проверить оплату", callback_data=f"chkpay_{pay_id}"))
-        await bot.edit_message_text(
-            f"🧾 <b>Счёт сформирован</b>\n\n📦 Товар: <b>{pkg['title']}</b>\n💰 К оплате: <b>{pkg['rub']} ₽</b>\n\n"
-            "1. Нажми <b>«Оплатить»</b> и проведи платёж.\n2. Нажми <b>«Проверить оплату»</b> — энергия зачислится мгновенно!",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            reply_markup=kb,
-            parse_mode="HTML"
-        )
-    except Exception as e:
-        logging.error(e)
-        await bot.send_message(call.message.chat.id, "⚠️ Не удалось создать платёж в ЮKassa. Попробуй позже.")
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"⭐️ Оплатить {pkg['stars']} Stars (Мгновенно)", callback_data=f"stars_{pkg_key}"))
+    kb.add(InlineKeyboardButton(f"💎 Оплатить {pkg['ton']} TON (Tonkeeper / Wallet)", callback_data=f"ton_{pkg_key}"))
+    await bot.edit_message_text(
+        f"📦 Выбран: <b>{pkg['title']}</b>\n\n"
+        "<i>⚠️ Оплата в рублях временно не работает — выбери Stars или TON:</i>",
+        chat_id=call.message.chat.id,
+        message_id=call.message.message_id,
+        reply_markup=kb,
+        parse_mode="HTML"
+    )
+    await bot.answer_callback_query(call.id)
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("chkpay_"))
-async def process_check_payment(call):
-    pay_id = call.data.split("_", 1)[1]
-    status = await check_yookassa_payment(pay_id)
-    if status == "succeeded":
-        confirmed = await db.confirm_payment_record(pay_id)
+@bot.callback_query_handler(func=lambda c: c.data.startswith("stars_"))
+async def send_stars_invoice(call):
+    pkg_key = call.data.split("_")[1]
+    pkg = PACKAGES.get(pkg_key)
+    if not pkg:
+        return
+    await bot.answer_callback_query(call.id)
+    await bot.send_invoice(
+        chat_id=call.message.chat.id,
+        title=pkg["title"],
+        description=f"Пополнение баланса NeuroBox на {pkg['energy']} ⚡ Энергии",
+        invoice_payload=f"stars_{pkg_key}_{call.from_user.id}",
+        provider_token="",
+        currency="XTR",
+        prices=[LabeledPrice(label=pkg["title"], amount=pkg["stars"])]
+    )
+
+@bot.pre_checkout_query_handler(func=lambda query: True)
+async def process_pre_checkout(pre_checkout_query):
+    await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
+
+@bot.message_handler(content_types=["successful_payment"])
+async def process_successful_stars(message):
+    sp = message.successful_payment
+    parts = sp.invoice_payload.split("_")
+    pkg_key = parts[1] if len(parts) > 1 else "start"
+    pkg = PACKAGES.get(pkg_key, PACKAGES["start"])
+    uid = message.from_user.id
+
+    await db.create_payment_record(sp.telegram_payment_charge_id, uid, sp.total_amount, pkg["energy"])
+    await db.confirm_payment_record(sp.telegram_payment_charge_id)
+    await bot.send_message(
+        message.chat.id,
+        f"✅ <b>Оплата через Telegram Stars прошла успешно!</b>\n\nНа твой баланс зачислено <b>+{pkg['energy']} ⚡</b>. Спасибо за покупку!",
+        parse_mode="HTML"
+    )
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("ton_"))
+async def create_ton_invoice(call):
+    pkg_key = call.data.split("_")[1]
+    pkg = PACKAGES.get(pkg_key)
+    if not pkg:
+        return
+    if not is_ton_configured():
+        await bot.answer_callback_query(call.id, "⚠️ Кошелёк TON ещё не настроен администратором.", show_alert=True)
+        return
+    comment, pay_url = create_ton_link(pkg["ton"], call.from_user.id)
+    await db.create_payment_record(comment, call.from_user.id, int(pkg["ton"] * 100), pkg["energy"])
+
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"💎 Перевести {pkg['ton']} TON", url=pay_url))
+    kb.add(InlineKeyboardButton("🔄 Проверить перевод TON", callback_data=f"chkton_{pkg_key}_{comment}"))
+    await bot.edit_message_text(
+        f"💎 <b>Оплата в сети TON</b>\n\n"
+        f"📦 Пакет: <b>{pkg['title']}</b>\n"
+        f"💰 Сумма: <b>{pkg['ton']} TON</b>\n"
+        f"💬 Комментарий: <code>{comment}</code>\n\n"
+        "1. Нажми кнопку <b>«Перевести TON»</b> (сумма и комментарий подставятся сами).\n"
+        "2. После отправки подожди 10–15 секунд и нажми <b>«Проверить перевод TON»</b>!",
+        chat_id=call.message.chat.id,
+        message_id=call.message.message_id,
+        reply_markup=kb,
+        parse_mode="HTML"
+    )
+    await bot.answer_callback_query(call.id)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("chkton_"))
+async def verify_ton_invoice(call):
+    _, pkg_key, comment = call.data.split("_", 2)
+    pkg = PACKAGES.get(pkg_key)
+    if not pkg:
+        return
+    paid = await check_ton_payment(comment, pkg["ton"])
+    if paid:
+        confirmed = await db.confirm_payment_record(comment)
         if confirmed:
             await bot.edit_message_text(
-                f"✅ <b>Оплата прошла успешно!</b>\n\nЗачислено <b>+{confirmed['energy']} ⚡</b>.",
+                f"✅ <b>Перевод TON подтверждён!</b>\n\nНа твой баланс зачислено <b>+{confirmed['energy']} ⚡</b>!",
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
                 parse_mode="HTML"
             )
         else:
-            await bot.answer_callback_query(call.id, "✅ Этот платёж уже был зачислен ранее!", show_alert=True)
-    elif status == "pending":
-        await bot.answer_callback_query(call.id, "⏳ Оплата ещё не поступила. Заверши платёж и нажми снова!", show_alert=True)
+            await bot.answer_callback_query(call.id, "✅ Этот перевод уже был зачислен ранее!", show_alert=True)
     else:
-        await bot.answer_callback_query(call.id, "❌ Платёж отменён или истёк.", show_alert=True)
+        await bot.answer_callback_query(call.id, "⏳ Перевод ещё не найден в блокчейне. Подожди 15 секунд и нажми снова!", show_alert=True)
 @bot.message_handler(content_types=["photo"])
 async def handle_photo(message):
     uid = message.from_user.id
