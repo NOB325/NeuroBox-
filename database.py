@@ -1,3 +1,4 @@
+import datetime
 import os
 import aiosqlite
 
@@ -13,9 +14,23 @@ async def init_db():
                 username TEXT,
                 balance INTEGER DEFAULT 25,
                 referrer_id INTEGER,
+                ref_rewarded INTEGER DEFAULT 0,
+                daily_refs INTEGER DEFAULT 0,
+                last_ref_date TEXT DEFAULT '',
                 mode TEXT DEFAULT 'fast'
             )
         """)
+        # Мягкое добавление новых колонок, если база уже была создана ранее
+        for col_sql in [
+            "ALTER TABLE users ADD COLUMN ref_rewarded INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN daily_refs INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN last_ref_date TEXT DEFAULT ''"
+        ]:
+            try:
+                await db.execute(col_sql)
+            except Exception:
+                pass
+
         await db.execute("""
             CREATE TABLE IF NOT EXISTS payments (
                 payment_id TEXT PRIMARY KEY,
@@ -41,18 +56,46 @@ async def add_user(user_id: int, username: str, referrer_id: int = None) -> bool
         cursor = await db.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
         exists = await cursor.fetchone()
         if not exists:
+            valid_ref = referrer_id if (referrer_id and referrer_id != user_id) else None
             await db.execute(
-                "INSERT INTO users (user_id, username, balance, referrer_id) VALUES (?, ?, 25, ?)",
-                (user_id, username, referrer_id)
+                "INSERT INTO users (user_id, username, balance, referrer_id, ref_rewarded) VALUES (?, ?, 25, ?, 0)",
+                (user_id, username, valid_ref)
             )
-            if referrer_id and referrer_id != user_id:
-                await db.execute(
-                    "UPDATE users SET balance = balance + 30 WHERE user_id = ?",
-                    (referrer_id,)
-                )
             await db.commit()
             return True
         return False
+
+async def check_and_reward_referral(user_id: int):
+    """Начисляет +15 ⚡ пригласившему после первого реального запроса друга (лимит 5 в день)."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT referrer_id, ref_rewarded FROM users WHERE user_id = ?", (user_id,))
+        user = await cursor.fetchone()
+        if not user or not user["referrer_id"] or user["ref_rewarded"] == 1:
+            return None
+
+        ref_id = user["referrer_id"]
+        await db.execute("UPDATE users SET ref_rewarded = 1 WHERE user_id = ?", (user_id,))
+
+        cur_ref = await db.execute("SELECT daily_refs, last_ref_date FROM users WHERE user_id = ?", (ref_id,))
+        ref_user = await cur_ref.fetchone()
+        if not ref_user:
+            await db.commit()
+            return None
+
+        today = datetime.date.today().isoformat()
+        daily_count = ref_user["daily_refs"] if ref_user["last_ref_date"] == today else 0
+
+        if daily_count >= 5:
+            await db.commit()
+            return None
+
+        await db.execute(
+            "UPDATE users SET balance = balance + 15, daily_refs = ?, last_ref_date = ? WHERE user_id = ?",
+            (daily_count + 1, today, ref_id)
+        )
+        await db.commit()
+        return ref_id
 
 async def get_user(user_id: int):
     async with aiosqlite.connect(DB_NAME) as db:
