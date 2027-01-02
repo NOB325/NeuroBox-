@@ -16,10 +16,10 @@ def is_ton_configured() -> bool:
     return bool(TON_WALLET)
 
 def _sync_get_ton_rub_rate() -> float:
-    # Источник 1: CoinGecko
     try:
         r = requests.get(
             "https://coingecko.com",
+            params={"ids": "the-open-network", "vs_currencies": "rub"},
             timeout=10
         )
         if r.status_code == 200:
@@ -29,9 +29,12 @@ def _sync_get_ton_rub_rate() -> float:
     except Exception:
         pass
 
-    # Источник 2 (резервный): TonAPI
     try:
-        r = requests.get("https://tonapi.io", timeout=10)
+        r = requests.get(
+            "https://tonapi.io",
+            params={"tokens": "ton", "currencies": "rub"},
+            timeout=10
+        )
         if r.status_code == 200:
             rate = float(r.json()["rates"]["TON"]["prices"]["RUB"])
             if rate > 1:
@@ -39,12 +42,10 @@ def _sync_get_ton_rub_rate() -> float:
     except Exception:
         pass
 
-    # Запасной курс, если оба API временно недоступны
     return 60.0
 
 async def calculate_ton_amount(rub_amount: int) -> float:
     rate = await asyncio.to_thread(_sync_get_ton_rub_rate)
-    # Добавляем 5% буфер на колебания курса и комиссию вывода
     ton_val = (rub_amount / rate) * 1.05
     return round(ton_val, 2)
 
@@ -58,9 +59,9 @@ def _sync_check_ton(comment: str, expected_ton: float) -> bool:
     if not TON_WALLET:
         return False
     expected_nano = int(round(expected_ton * 1_000_000_000))
-    url = f"https://toncenter.com{TON_WALLET}&limit=25"
+    url = "https://toncenter.com"
     try:
-        resp = requests.get(url, timeout=20)
+        resp = requests.get(url, params={"address": TON_WALLET, "limit": 25}, timeout=20)
         if resp.status_code != 200:
             logging.error(f"[ОШИБКА TON API {resp.status_code}]: {resp.text}")
             return False
