@@ -7,25 +7,58 @@ import requests
 TON_WALLET = os.getenv("TON_WALLET", "").strip()
 
 PACKAGES = {
-    "start": {"title": "Пакет Старт (800 ⚡)", "energy": 800, "stars": 90, "ton": 0.35},
-    "opt": {"title": "Пакет Оптимум (3 000 ⚡)", "energy": 3000, "stars": 220, "ton": 0.85},
-    "pro": {"title": "Пакет Профи (8 000 ⚡)", "energy": 8000, "stars": 500, "ton": 1.9}
+    "start": {"title": "Пакет Старт (800 ⚡)", "energy": 800, "stars": 90, "rub": 149},
+    "opt": {"title": "Пакет Оптимум (3 000 ⚡)", "energy": 3000, "stars": 220, "rub": 349},
+    "pro": {"title": "Пакет Профи (8 000 ⚡)", "energy": 8000, "stars": 500, "rub": 799}
 }
 
 def is_ton_configured() -> bool:
     return bool(TON_WALLET)
 
+def _sync_get_ton_rub_rate() -> float:
+    # Источник 1: CoinGecko
+    try:
+        r = requests.get(
+            "https://coingecko.com",
+            timeout=10
+        )
+        if r.status_code == 200:
+            rate = float(r.json()["the-open-network"]["rub"])
+            if rate > 1:
+                return rate
+    except Exception:
+        pass
+
+    # Источник 2 (резервный): TonAPI
+    try:
+        r = requests.get("https://tonapi.io", timeout=10)
+        if r.status_code == 200:
+            rate = float(r.json()["rates"]["TON"]["prices"]["RUB"])
+            if rate > 1:
+                return rate
+    except Exception:
+        pass
+
+    # Запасной курс, если оба API временно недоступны
+    return 60.0
+
+async def calculate_ton_amount(rub_amount: int) -> float:
+    rate = await asyncio.to_thread(_sync_get_ton_rub_rate)
+    # Добавляем 5% буфер на колебания курса и комиссию вывода
+    ton_val = (rub_amount / rate) * 1.05
+    return round(ton_val, 2)
+
 def create_ton_link(ton_amount: float, user_id: int) -> tuple[str, str]:
     comment = f"nb_{user_id}_{uuid.uuid4().hex[:8]}"
     nanotons = int(round(ton_amount * 1_000_000_000))
-    pay_url = "https://" + f"https://tonkeeper.com{TON_WALLET}?amount={nanotons}&text={comment}"
+    pay_url = f"https://tonkeeper.com{TON_WALLET}?amount={nanotons}&text={comment}"
     return comment, pay_url
 
 def _sync_check_ton(comment: str, expected_ton: float) -> bool:
     if not TON_WALLET:
         return False
     expected_nano = int(round(expected_ton * 1_000_000_000))
-    url = "https://" + f"https://toncenter.com{TON_WALLET}&limit=25"
+    url = f"https://toncenter.com{TON_WALLET}&limit=25"
     try:
         resp = requests.get(url, timeout=20)
         if resp.status_code != 200:
