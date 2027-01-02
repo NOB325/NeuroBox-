@@ -9,7 +9,10 @@ from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMar
 from dotenv import load_dotenv
 
 import database as db
-from ai_service import ask_ai, generate_image, transcribe_voice, MODELS, IMAGE_COST, VOICE_COST
+from ai_service import (
+    ask_ai, generate_image, transcribe_voice, analyze_image, text_to_speech,
+    MODELS, ROLES, IMAGE_COST, VOICE_COST, TTS_COST, VISION_COST
+)
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -18,25 +21,33 @@ bot = AsyncTeleBot(os.getenv("BOT_TOKEN"))
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 
 waiting_for_image = set()
+waiting_for_tts = set()
 waiting_for_grant = set()
+active_users = set()  # Защита от спама / двойного списания
+user_roles = defaultdict(lambda: "helper")
 chat_histories = defaultdict(list)
 MAX_HISTORY = 6
 admin_dry_run = False
 
 def main_kb(user_id: int = 0):
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row(KeyboardButton("🎨 Создать картинку"), KeyboardButton("⚙️ Выбрать режим ИИ"))
-    kb.row(KeyboardButton("🧹 Очистить контекст"), KeyboardButton("👤 Профиль и баланс"))
+    kb.row(KeyboardButton("🎨 Создать картинку"), KeyboardButton("🔊 Озвучить текст"))
+    kb.row(KeyboardButton("⚙️ Нейросети"), KeyboardButton("🎭 Роль ИИ"))
+    kb.row(KeyboardButton("🧹 Сброс диалога"), KeyboardButton("👤 Мой профиль"))
     kb.row(KeyboardButton("💎 Пополнить энергию"), KeyboardButton("👥 Пригласить друга"))
     if user_id == ADMIN_ID and ADMIN_ID != 0:
         kb.row(KeyboardButton("👑 Админ-панель"))
     return kb
 
+def reset_states(uid: int):
+    waiting_for_image.discard(uid)
+    waiting_for_tts.discard(uid)
+    waiting_for_grant.discard(uid)
+
 @bot.message_handler(commands=["start"])
 async def cmd_start(message):
     uid = message.from_user.id
-    waiting_for_image.discard(uid)
-    waiting_for_grant.discard(uid)
+    reset_states(uid)
     chat_histories[uid].clear()
 
     args = message.text.split()
@@ -50,12 +61,14 @@ async def cmd_start(message):
 
     name = html.escape(message.from_user.first_name or "друг")
     text = (
-        f"Привет, <b>{name}</b>! 👋 Добро пожаловать в <b>NeuroBox</b> — твой универсальный ИИ-комбайн.\n\n"
-        "💬 <b>Умный чат с памятью</b> — пишу тексты, код и помню ход беседы.\n"
-        "🎙️ <b>Голосовой ввод</b> — просто надиктуй вопрос голосовым, я пойму и отвечу.\n"
-        "🎨 <b>Генерация картинок</b> — создаю иллюстрации и арты по описанию.\n\n"
-        "🎁 Твой стартовый бонус: <b>50 ⚡ Энергии</b>.\n"
-        "<i>Напиши текст, запиши голосовое или выбери действие 👇</i>"
+        f"❤️ <b>Привет, {name}!</b> Я — <b>NeuroBox</b>, твой главный ИИ-помощник в Telegram.\n\n"
+        "↳ Отправь <b>голосовое сообщение</b> — я пойму и отвечу\n"
+        "↳ Пришли <b>фотографию с заданием</b> — я решу и объясню\n"
+        "↳ Напишу пост, сочинение, реферат или рабочий код\n"
+        "↳ Нарисую <b>картину</b> по твоему описанию\n"
+        "↳ Озвучу любой твой текст живым голосом\n"
+        "↳ Побуду личным психологом или наставником\n\n"
+        "<blockquote>🎁 Тебе начислено <b>50 ⚡ Энергии</b> для старта. Выбирай нейросеть или просто пиши вопрос прямо в чат!</blockquote>"
     )
     await bot.send_message(message.chat.id, text, reply_markup=main_kb(uid), parse_mode="HTML")
 
@@ -92,109 +105,169 @@ async def admin_ask_grant(call):
     waiting_for_grant.add(ADMIN_ID)
     await bot.send_message(call.message.chat.id, "Введи через пробел <b>ID</b> и <b>сумму</b> (например: <code>123456789 500</code>):", parse_mode="HTML")
     await bot.answer_callback_query(call.id)
-@bot.message_handler(func=lambda m: m.text == "🧹 Очистить контекст")
+@bot.message_handler(func=lambda m: m.text == "🧹 Сброс диалога")
 async def clear_context(message):
-    waiting_for_image.discard(message.from_user.id)
+    reset_states(message.from_user.id)
     chat_histories[message.from_user.id].clear()
-    await bot.send_message(message.chat.id, "🧹 <b>Память диалога очищена!</b>", parse_mode="HTML")
+    await bot.send_message(message.chat.id, "🧹 <b>История диалога очищена!</b> Можешь начать новую тему.", parse_mode="HTML")
 
-@bot.message_handler(func=lambda m: m.text == "🎨 Создать картинку")
-async def ask_image_prompt(message):
-    uid = message.from_user.id
-    user = await db.get_user(uid)
-    if not user:
-        await db.add_user(uid, message.from_user.username)
-        user = await db.get_user(uid)
-
-    is_admin = (uid == ADMIN_ID and ADMIN_ID != 0)
-    if not is_admin and user["balance"] < IMAGE_COST:
-        await bot.send_message(message.chat.id, f"❌ Нужно <b>{IMAGE_COST} ⚡</b>, у тебя <b>{user['balance']} ⚡</b>.", parse_mode="HTML")
-        return
-
-    waiting_for_image.add(uid)
+@bot.message_handler(func=lambda m: m.text == "🎭 Роль ИИ")
+async def choose_role(message):
+    reset_states(message.from_user.id)
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("❌ Отмена", callback_data="cancel_image"))
-    await bot.send_message(message.chat.id, f"🎨 <b>Генерация изображения ({IMAGE_COST} ⚡)</b>\n\nОпиши, что нарисовать:", reply_markup=kb, parse_mode="HTML")
+    for k, v in ROLES.items():
+        kb.add(InlineKeyboardButton(v["name"], callback_data=f"role_{k}"))
+    await bot.send_message(message.chat.id, "Выбери характер общения нейросети:", reply_markup=kb)
 
-@bot.callback_query_handler(func=lambda c: c.data == "cancel_image")
-async def cancel_image_mode(call):
-    waiting_for_image.discard(call.from_user.id)
-    await bot.edit_message_text("❎ Генерация отменена.", chat_id=call.message.chat.id, message_id=call.message.message_id)
+@bot.callback_query_handler(func=lambda c: c.data.startswith("role_"))
+async def process_role(call):
+    rk = call.data.split("_")[1]
+    user_roles[call.from_user.id] = rk
+    chat_histories[call.from_user.id].clear()
+    await bot.edit_message_text(f"✅ Установлена роль: <b>{ROLES[rk]['name']}</b>", chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML")
     await bot.answer_callback_query(call.id)
 
-@bot.message_handler(func=lambda m: m.text == "👤 Профиль и баланс")
-async def show_profile(message):
-    uid = message.from_user.id
-    waiting_for_image.discard(uid)
-    user = await db.get_user(uid)
-    if not user:
-        await db.add_user(uid, message.from_user.username)
-        user = await db.get_user(uid)
-
-    m_info = MODELS[user["mode"]]
-    text = (
-        f"👤 <b>Профиль</b>\n\n"
-        f"🆔 ID: <code>{uid}</code>\n"
-        f"⚡ Баланс: <b>{user['balance']} ⚡</b>\n"
-        f"🤖 Текст: <b>{m_info['name']}</b> ({m_info['cost']} ⚡)\n"
-        f"🎙️ Голос: <b>+{VOICE_COST} ⚡</b>\n"
-        f"🎨 Картинка: <b>{IMAGE_COST} ⚡</b>"
-    )
-    await bot.send_message(message.chat.id, text, parse_mode="HTML")
-
-@bot.message_handler(func=lambda m: m.text == "⚙️ Выбрать режим ИИ")
+@bot.message_handler(func=lambda m: m.text == "⚙️ Нейросети")
 async def choose_mode(message):
-    waiting_for_image.discard(message.from_user.id)
+    reset_states(message.from_user.id)
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"⚡ Быстрый — {MODELS['fast']['cost']} ⚡", callback_data="mode_fast"))
-    kb.add(InlineKeyboardButton(f"🧠 Умный — {MODELS['smart']['cost']} ⚡", callback_data="mode_smart"))
-    await bot.send_message(message.chat.id, "Выбери модель:", reply_markup=kb)
+    for k, v in MODELS.items():
+        kb.add(InlineKeyboardButton(f"{v['name']} — {v['cost']} ⚡", callback_data=f"mode_{k}"))
+    await bot.send_message(message.chat.id, "Выбери модель нейросети для ответов:", reply_markup=kb)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("mode_"))
 async def process_mode(call):
     mode = call.data.split("_")[1]
     await db.set_mode(call.from_user.id, mode)
-    await bot.edit_message_text(f"✅ Режим: <b>{MODELS[mode]['name']}</b>", chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML")
+    await bot.edit_message_text(f"✅ Выбрана модель: <b>{MODELS[mode]['name']}</b>", chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML")
     await bot.answer_callback_query(call.id)
+
+@bot.message_handler(func=lambda m: m.text == "🎨 Создать картинку")
+async def ask_image_prompt(message):
+    uid = message.from_user.id
+    reset_states(uid)
+    user = await db.get_user(uid) or (await db.add_user(uid, message.from_user.username) and await db.get_user(uid))
+    is_admin = (uid == ADMIN_ID and ADMIN_ID != 0)
+    if not is_admin and user["balance"] < IMAGE_COST:
+        await bot.send_message(message.chat.id, f"❌ Нужно <b>{IMAGE_COST} ⚡</b>, у тебя <b>{user['balance']} ⚡</b>.", parse_mode="HTML")
+        return
+    waiting_for_image.add(uid)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("❌ Отмена", callback_data="cancel_action"))
+    await bot.send_message(message.chat.id, f"🎨 <b>Генерация картинки ({IMAGE_COST} ⚡)</b>\n\nОпиши текстом, что нужно нарисовать:", reply_markup=kb, parse_mode="HTML")
+
+@bot.message_handler(func=lambda m: m.text == "🔊 Озвучить текст")
+async def ask_tts_prompt(message):
+    uid = message.from_user.id
+    reset_states(uid)
+    user = await db.get_user(uid) or (await db.add_user(uid, message.from_user.username) and await db.get_user(uid))
+    is_admin = (uid == ADMIN_ID and ADMIN_ID != 0)
+    if not is_admin and user["balance"] < TTS_COST:
+        await bot.send_message(message.chat.id, f"❌ Для озвучки нужно <b>{TTS_COST} ⚡</b>, у тебя <b>{user['balance']} ⚡</b>.", parse_mode="HTML")
+        return
+    waiting_for_tts.add(uid)
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton("❌ Отмена", callback_data="cancel_action"))
+    await bot.send_message(message.chat.id, f"🔊 <b>Озвучка текста ({TTS_COST} ⚡)</b>\n\nОтправь текст (до 1 000 символов), и я пришлю голосовое:", reply_markup=kb, parse_mode="HTML")
+
+@bot.callback_query_handler(func=lambda c: c.data == "cancel_action")
+async def cancel_action(call):
+    reset_states(call.from_user.id)
+    await bot.edit_message_text("❎ Действие отменено.", chat_id=call.message.chat.id, message_id=call.message.message_id)
+    await bot.answer_callback_query(call.id)
+
+@bot.message_handler(func=lambda m: m.text == "👤 Мой профиль")
+async def show_profile(message):
+    uid = message.from_user.id
+    reset_states(uid)
+    user = await db.get_user(uid) or (await db.add_user(uid, message.from_user.username) and await db.get_user(uid))
+    m_info = MODELS.get(user["mode"], MODELS["fast"])
+    r_info = ROLES[user_roles[uid]]
+    text = (
+        f"👤 <b>Мой профиль</b>\n\n"
+        f"🆔 ID: <code>{uid}</code>\n"
+        f"⚡ Баланс: <b>{user['balance']} ⚡</b>\n"
+        f"🤖 Модель: <b>{m_info['name']}</b> ({m_info['cost']} ⚡)\n"
+        f"🎭 Роль: <b>{r_info['name']}</b>\n\n"
+        f"<b>Тарифы функций:</b>\n"
+        f"↳ 📸 Разбор фото: <b>{VISION_COST} ⚡</b>\n"
+        f"↳ 🎨 Картинка: <b>{IMAGE_COST} ⚡</b>\n"
+        f"↳ 🔊 Озвучка: <b>{TTS_COST} ⚡</b> | 🎙️ Голос: <b>+{VOICE_COST} ⚡</b>"
+    )
+    await bot.send_message(message.chat.id, text, parse_mode="HTML")
 
 @bot.message_handler(func=lambda m: m.text == "👥 Пригласить друга")
 async def referral_info(message):
-    waiting_for_image.discard(message.from_user.id)
+    reset_states(message.from_user.id)
     b = await bot.get_me()
     ref_link = "https://" + f"t.me/{b.username}?start={message.from_user.id}"
     await bot.send_message(message.chat.id, f"👥 <b>Партнёрка (+30 ⚡ за друга)</b>\n\nТвоя ссылка:\n<code>{ref_link}</code>", parse_mode="HTML")
 
 @bot.message_handler(func=lambda m: m.text == "💎 Пополнить энергию")
 async def topup_menu(message):
-    waiting_for_image.discard(message.from_user.id)
+    reset_states(message.from_user.id)
     kb = InlineKeyboardMarkup()
     kb.add(InlineKeyboardButton("Старт — 1 000 ⚡ (149 ₽)", callback_data="buy_start"))
     kb.add(InlineKeyboardButton("Оптимум — 3 000 ⚡ (349 ₽)", callback_data="buy_opt"))
     kb.add(InlineKeyboardButton("Профи — 8 000 ⚡ (799 ₽)", callback_data="buy_pro"))
-    await bot.send_message(message.chat.id, "Выбери пакет:", reply_markup=kb)
+    await bot.send_message(message.chat.id, "Выбери пакет энергии:", reply_markup=kb)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("buy_"))
 async def process_buy_stub(call):
     await bot.answer_callback_query(call.id, "🚧 Оплата через ЮKassa скоро будет подключена!", show_alert=True)
+
+@bot.message_handler(content_types=["photo"])
+async def handle_photo(message):
+    uid = message.from_user.id
+    if uid in active_users:
+        await bot.send_message(message.chat.id, "⏳ Дождись завершения прошлого запроса.")
+        return
+    is_admin = (uid == ADMIN_ID and ADMIN_ID != 0)
+    user = await db.get_user(uid) or (await db.add_user(uid, message.from_user.username) and await db.get_user(uid))
+    if not is_admin and user["balance"] < VISION_COST:
+        await bot.send_message(message.chat.id, f"❌ Для разбора фото нужно <b>{VISION_COST} ⚡</b>, у тебя <b>{user['balance']} ⚡</b>.", parse_mode="HTML")
+        return
+    if is_admin and admin_dry_run:
+        await bot.send_message(message.chat.id, f"🧪 <b>[ТЕСТ]</b> Фото принято ({VISION_COST} ⚡). API не тратился!", parse_mode="HTML")
+        return
+
+    active_users.add(uid)
+    wait_msg = await bot.send_message(message.chat.id, "📸 <i>Изучаю изображение...</i>", parse_mode="HTML")
+    try:
+        file_info = await bot.get_file(message.photo[-1].file_id)
+        img_bytes = await bot.download_file(file_info.file_path)
+        ans = await analyze_image(img_bytes, message.caption or "")
+        if not is_admin:
+            await db.update_balance(uid, -VISION_COST)
+        await bot.edit_message_text(ans, chat_id=message.chat.id, message_id=wait_msg.message_id)
+    except Exception as e:
+        logging.error(e)
+        await bot.edit_message_text("⚠️ Не удалось распознать фото. Энергия не списана.", chat_id=message.chat.id, message_id=wait_msg.message_id)
+    finally:
+        active_users.discard(uid)
+
 @bot.message_handler(content_types=["voice"])
 async def handle_voice(message):
     uid = message.from_user.id
-    is_admin = (uid == ADMIN_ID and ADMIN_ID != 0)
-    user = await db.get_user(uid)
-    if not user:
-        await db.add_user(uid, message.from_user.username)
-        user = await db.get_user(uid)
+    if uid in active_users:
+        await bot.send_message(message.chat.id, "⏳ Дождись завершения прошлого запроса.")
+        return
+    if message.voice.duration > 60:
+        await bot.send_message(message.chat.id, "⚠️ Максимальная длительность голосового — <b>60 секунд</b>.", parse_mode="HTML")
+        return
 
-    mode = user["mode"]
+    is_admin = (uid == ADMIN_ID and ADMIN_ID != 0)
+    user = await db.get_user(uid) or (await db.add_user(uid, message.from_user.username) and await db.get_user(uid))
+    mode = user["mode"] if user["mode"] in MODELS else "fast"
     total_cost = VOICE_COST + MODELS[mode]["cost"]
     if not is_admin and user["balance"] < total_cost:
         await bot.send_message(message.chat.id, f"❌ Нужно <b>{total_cost} ⚡</b>, у тебя <b>{user['balance']} ⚡</b>.", parse_mode="HTML")
         return
-
     if is_admin and admin_dry_run:
         await bot.send_message(message.chat.id, f"🧪 <b>[ТЕСТ]</b> Голос принят ({total_cost} ⚡). API не тратился!", parse_mode="HTML")
         return
 
+    active_users.add(uid)
     wait_msg = await bot.send_message(message.chat.id, "🎙️ <i>Слушаю и думаю...</i>", parse_mode="HTML")
     try:
         f_info = await bot.get_file(message.voice.file_id)
@@ -203,26 +276,20 @@ async def handle_voice(message):
         if not rec_text.strip():
             await bot.edit_message_text("⚠️ Не удалось разобрать речь.", chat_id=message.chat.id, message_id=wait_msg.message_id)
             return
-
         hist = chat_histories[uid]
         hist.append({"role": "user", "content": rec_text})
         if len(hist) > MAX_HISTORY:
             hist[:] = hist[-MAX_HISTORY:]
-
-        ans = await ask_ai(hist, mode)
+        ans = await ask_ai(hist, mode, user_roles[uid])
         hist.append({"role": "assistant", "content": ans})
         if not is_admin:
             await db.update_balance(uid, -total_cost)
-
-        await bot.edit_message_text(
-            f"🎙️ <i>«{html.escape(rec_text)}»</i>\n\n{html.escape(ans)}",
-            chat_id=message.chat.id,
-            message_id=wait_msg.message_id,
-            parse_mode="HTML"
-        )
+        await bot.edit_message_text(f"🎙️ <i>«{html.escape(rec_text)}»</i>\n\n{html.escape(ans)}", chat_id=message.chat.id, message_id=wait_msg.message_id, parse_mode="HTML")
     except Exception as e:
         logging.error(e)
         await bot.edit_message_text("⚠️ Ошибка обработки голоса. Энергия не списана.", chat_id=message.chat.id, message_id=wait_msg.message_id)
+    finally:
+        active_users.discard(uid)
 
 @bot.message_handler(func=lambda m: True, content_types=["text"])
 async def handle_text(message):
@@ -238,10 +305,39 @@ async def handle_text(message):
             await bot.send_message(message.chat.id, "❌ Формат: <code>ID сумма</code>", parse_mode="HTML")
         return
 
-    user = await db.get_user(uid)
-    if not user:
-        await db.add_user(uid, message.from_user.username)
-        user = await db.get_user(uid)
+    if len(message.text) > 3000:
+        await bot.send_message(message.chat.id, "⚠️ Сообщение слишком длинное (максимум <b>3 000 символов</b> за раз).", parse_mode="HTML")
+        return
+    if uid in active_users:
+        await bot.send_message(message.chat.id, "⏳ Дождись ответа на предыдущий запрос.")
+        return
+
+    user = await db.get_user(uid) or (await db.add_user(uid, message.from_user.username) and await db.get_user(uid))
+
+    if uid in waiting_for_tts:
+        waiting_for_tts.discard(uid)
+        if not is_admin and user["balance"] < TTS_COST:
+            await bot.send_message(message.chat.id, f"❌ Нужно <b>{TTS_COST} ⚡</b>.", parse_mode="HTML")
+            return
+        if is_admin and admin_dry_run:
+            await bot.send_message(message.chat.id, f"🧪 <b>[ТЕСТ]</b> Озвучка проверена (0 ₽).", parse_mode="HTML")
+            return
+        active_users.add(uid)
+        wait_msg = await bot.send_message(message.chat.id, "🔊 <i>Записываю голосовое...</i>", parse_mode="HTML")
+        try:
+            voice_bytes = await text_to_speech(message.text)
+            if not is_admin:
+                await db.update_balance(uid, -TTS_COST)
+            await bot.delete_message(message.chat.id, wait_msg.message_id)
+            vf = io.BytesIO(voice_bytes)
+            vf.name = "speech.ogg"
+            await bot.send_voice(message.chat.id, vf, caption=f"🔊 Готово! Списано <b>{'0 ⚡ (админ)' if is_admin else f'{TTS_COST} ⚡'}</b>", parse_mode="HTML")
+        except Exception as e:
+            logging.error(e)
+            await bot.edit_message_text("⚠️ Ошибка озвучки текста. Энергия не списана.", chat_id=message.chat.id, message_id=wait_msg.message_id)
+        finally:
+            active_users.discard(uid)
+        return
 
     if uid in waiting_for_image:
         waiting_for_image.discard(uid)
@@ -251,7 +347,7 @@ async def handle_text(message):
         if is_admin and admin_dry_run:
             await bot.send_message(message.chat.id, f"🧪 <b>[ТЕСТ]</b> Картинка «<i>{html.escape(message.text)}</i>» проверена (0 ₽).", parse_mode="HTML")
             return
-
+        active_users.add(uid)
         wait_msg = await bot.send_message(message.chat.id, "🎨 <i>Рисую картинку (10–20 сек)...</i>", parse_mode="HTML")
         try:
             img_bytes = await generate_image(message.text)
@@ -260,14 +356,15 @@ async def handle_text(message):
             await bot.delete_message(message.chat.id, wait_msg.message_id)
             pf = io.BytesIO(img_bytes)
             pf.name = "image.png"
-            cost_str = "0 ⚡ (админ)" if is_admin else f"{IMAGE_COST} ⚡"
-            await bot.send_photo(message.chat.id, pf, caption=f"✨ Готово! Списано <b>{cost_str}</b>", parse_mode="HTML")
+            await bot.send_photo(message.chat.id, pf, caption=f"✨ Готово! Списано <b>{'0 ⚡ (админ)' if is_admin else f'{IMAGE_COST} ⚡'}</b>", parse_mode="HTML")
         except Exception as e:
             logging.error(e)
             await bot.edit_message_text("⚠️ Ошибка генерации картинки. Энергия не списана.", chat_id=message.chat.id, message_id=wait_msg.message_id)
+        finally:
+            active_users.discard(uid)
         return
 
-    mode = user["mode"]
+    mode = user["mode"] if user["mode"] in MODELS else "fast"
     cost = MODELS[mode]["cost"]
     if not is_admin and user["balance"] < cost:
         await bot.send_message(message.chat.id, f"❌ Нужно <b>{cost} ⚡</b>, у тебя <b>{user['balance']} ⚡</b>.", parse_mode="HTML")
@@ -276,13 +373,14 @@ async def handle_text(message):
         await bot.send_message(message.chat.id, f"🧪 <b>[ТЕСТ]</b> Запрос принят ({MODELS[mode]['name']}). 0 ₽.", parse_mode="HTML")
         return
 
+    active_users.add(uid)
     wait_msg = await bot.send_message(message.chat.id, "⏳ <i>Думаю...</i>", parse_mode="HTML")
     try:
         hist = chat_histories[uid]
         hist.append({"role": "user", "content": message.text})
         if len(hist) > MAX_HISTORY:
             hist[:] = hist[-MAX_HISTORY:]
-        ans = await ask_ai(hist, mode)
+        ans = await ask_ai(hist, mode, user_roles[uid])
         hist.append({"role": "assistant", "content": ans})
         if not is_admin:
             await db.update_balance(uid, -cost)
@@ -292,6 +390,8 @@ async def handle_text(message):
         if chat_histories[uid] and chat_histories[uid][-1]["role"] == "user":
             chat_histories[uid].pop()
         await bot.edit_message_text("⚠️ Ошибка нейросети. Энергия не списана.", chat_id=message.chat.id, message_id=wait_msg.message_id)
+    finally:
+        active_users.discard(uid)
 
 async def main():
     await db.init_db()
@@ -305,3 +405,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
